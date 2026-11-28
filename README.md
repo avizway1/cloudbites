@@ -1,4 +1,10 @@
-# CloudBites: mini capstone for EC2 + EFS + ALB + Auto Scaling
+<p align="center">
+  <img src="app/assets/aviz-academy-logo.png" alt="Aviz Academy" width="320">
+</p>
+
+# CloudBites by Aviz Academy
+
+**A mini capstone for EC2 + EFS + Application Load Balancer + Auto Scaling, from Aviz Academy.**
 
 CloudBites is a small food-ordering website that looks and works like a real delivery app.
 It runs on **Apache + PHP only**: no database, no framework, no build step. All data is JSON
@@ -33,9 +39,9 @@ cloudbites/
 │   ├── index.php  cart.php  track.php  kitchen.php  infra.php
 │   ├── api.php             ← JSON API used by the pages
 │   ├── health.php          ← ALB health check (200 only if EFS is writable)
-│   ├── inc/config.php      ← name, prices, optional kitchen PIN ...
+│   ├── inc/config.php      ← name, branding, prices, optional kitchen PIN ...
 │   ├── inc/seed.php        ← default menu
-│   └── assets/             ← style.css, app.js
+│   └── assets/             ← style.css, app.js, Aviz Academy logo + favicon
 ├── apache/cloudbites.conf  ← hides the private folders (copied to /etc/httpd/conf.d/)
 └── README.md
 ```
@@ -222,7 +228,9 @@ Orders, menu and photos are kept. Create a new AMI only if you change installed 
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `APP_NAME`, `APP_TAGLINE` | CloudBites | Branding shown on every page |
+| `APP_NAME`, `APP_TAGLINE` | CloudBites | App name and tagline shown on every page |
+| `BRAND_NAME` | Aviz Academy | Shown as "CloudBites by Aviz Academy" in the header, footer and page titles |
+| `BRAND_URL` | `''` | Your website: makes the Aviz Academy logo a link |
 | `CURRENCY`, `DELIVERY_FEE`, `FREE_DELIVERY_ABOVE` | ₹, 30, 499 | Pricing |
 | `ADMIN_PIN` | `''` (open) | Set e.g. `'4321'` to lock Kitchen, menu changes and the stress switch |
 | `MAX_STRESS_MINUTES` | 15 | Longest stress run allowed |
@@ -257,4 +265,8 @@ Delete in this order: **Auto Scaling group** (terminates its instances) → **Lo
 
 ---
 
-*Lab-grade app: plain HTTP, no login, files on EFS. Don't put real customer data in it.*
+<p align="center">
+  <img src="app/assets/favicon.png" alt="" width="48"><br>
+  <b>CloudBites by Aviz Academy</b><br>
+  <sub>Lab-grade app: plain HTTP, no login, files on EFS. Don't put real customer data in it.</sub>
+</p>

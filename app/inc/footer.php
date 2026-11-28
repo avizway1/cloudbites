@@ -12,8 +12,14 @@ if (!empty($embedMenu)) $client['menu'] = menu_public();
 </main>
 <footer class="site-footer">
   <div class="wrap footer-inner">
-    <div><b><?= h(APP_NAME) ?></b> · <?= h(APP_TAGLINE) ?></div>
-    <div class="muted">No sign-up needed · Pay on delivery · <?= h(APP_VERSION) ?></div>
+    <div class="footer-brand">
+      <?= brand_logo(137) ?>
+      <div>
+        <b><?= h(full_name()) ?></b><br>
+        <span class="muted">A hands-on AWS project: EC2 · EFS · Application Load Balancer · Auto Scaling</span>
+      </div>
+    </div>
+    <div class="footer-meta muted"><?= h(APP_TAGLINE) ?><br>No sign-up needed · Pay on delivery · <?= h(APP_VERSION) ?></div>
   </div>
 </footer>
 

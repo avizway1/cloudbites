@@ -11,7 +11,7 @@ include __DIR__ . '/inc/header.php';
 ?>
 <section class="hero">
   <div class="hero-text">
-    <p class="eyebrow">📍 Delivering across Cloud Campus · 30-40 min</p>
+    <p class="eyebrow">📍 Delivering across the <?= h(BRAND_NAME) ?> cloud campus · 30-40 min</p>
     <h1>Hungry? Your next meal is <span class="accent">one request</span> away.</h1>
     <p class="lead"><?= h(APP_TAGLINE) ?>. Fresh dishes, quick delivery, no sign-up.</p>
     <label class="search">
@@ -25,8 +25,9 @@ include __DIR__ . '/inc/header.php';
     </ul>
   </div>
   <div class="hero-art" aria-hidden="true">
-    <span style="--hue:20">🍛</span><span style="--hue:45">🫓</span><span style="--hue:140">🥭</span><span style="--hue:330">🍡</span>
+    <span>🍛</span><span>🫓</span><span>🥭</span><span>🍡</span>
   </div>
+  <div class="hero-badge"><img src="assets/aviz-cloud.png" alt="" width="32" height="20"> An <?= h(BRAND_NAME) ?> cloud project</div>
 </section>
 
 <section class="menu-section" aria-labelledby="menu-title">

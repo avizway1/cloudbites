@@ -15,6 +15,15 @@ include __DIR__ . '/inc/header.php';
   <span class="live-pill"><span class="pulse" aria-hidden="true"></span> Updates every 2 s</span>
 </section>
 
+<section class="brand-banner" aria-label="About this project">
+  <?= brand_logo(230) ?>
+  <div>
+    <p class="eyebrow"><?= h(BRAND_NAME) ?> · AWS hands-on lab</p>
+    <p><?= h(APP_NAME) ?> is a real-looking app you deploy yourself, to see how EC2, EFS, an Application Load Balancer and Auto Scaling work together.</p>
+    <div class="svc-chips"><span>Amazon EC2</span><span>Amazon EFS</span><span>Application Load Balancer</span><span>Auto Scaling</span><span>Amazon CloudWatch</span></div>
+  </div>
+</section>
+
 <div class="infra-top">
   <section class="card you-card" id="you" style="--hue:<?= node_hue($me['id']) ?>">
     <p class="eyebrow">Your last request was answered by</p>

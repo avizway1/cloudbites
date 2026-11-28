@@ -9,6 +9,10 @@
 
 define('APP_NAME',     'CloudBites');
 define('APP_TAGLINE',  'Hot food, served from the cloud');
+
+// Branding: "CloudBites by Aviz Academy". Logo files are in assets/.
+define('BRAND_NAME', 'Aviz Academy');
+define('BRAND_URL',  '');   // e.g. 'https://your-website' to make the Aviz Academy logo a link
 define('APP_VERSION',  'v1.0');
 define('APP_TIMEZONE', 'Asia/Kolkata');
 

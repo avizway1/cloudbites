@@ -35,6 +35,19 @@ function money($n)
     return CURRENCY . number_format((float) $n);
 }
 
+/** "CloudBites by Aviz Academy" */
+function full_name()
+{
+    return APP_NAME . ' by ' . BRAND_NAME;
+}
+
+/** The Aviz Academy logo, linked to BRAND_URL when one is set in config.php. */
+function brand_logo($width = 240)
+{
+    $img = '<img src="assets/aviz-academy-logo.png" alt="' . h(BRAND_NAME) . '" width="' . (int) $width . '" height="' . round($width * 242 / 720) . '">';
+    return BRAND_URL !== '' ? '<a href="' . h(BRAND_URL) . '" target="_blank" rel="noopener">' . $img . '</a>' : $img;
+}
+
 /** Number of characters in a UTF-8 string (works without the mbstring extension). */
 function ulen($s)
 {

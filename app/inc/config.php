@@ -26,8 +26,13 @@ define('MAX_ORDERS',          500);  // oldest orders are trimmed beyond this
 // Set something like '4321' to protect the kitchen, menu changes and the stress switch.
 define('ADMIN_PIN', '');
 
-// Longest CPU stress run allowed from the "Behind the scenes" page.
-define('MAX_STRESS_MINUTES', 15);
+// Longest load test allowed from the "Behind the scenes" page (full load or step load).
+define('MAX_STRESS_MINUTES', 30);
+
+// Step load test: the load climbs through these levels, one level per step.
+// Each level is a % of what the starting instances can handle; the load is
+// shared by all instances, so every new instance lowers the CPU of the others.
+define('STEP_LEVELS', [20, 40, 60, 80, 100]);
 
 // Paths: data and uploads sit on EFS next to the code.
 define('APP_ROOT',   dirname(__DIR__));

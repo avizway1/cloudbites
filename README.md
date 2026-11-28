@@ -17,7 +17,7 @@ the same orders, menu and photos.
 | **Cart** (`cart.php`) | Check out with name, phone and address (no login) | Cart lives in the browser, so no sticky sessions are needed |
 | **Track order** (`track.php`) | Watch the order move through its steps, live | "Cloud trail" shows which instance handled each step |
 | **Kitchen** (`kitchen.php`) | Move orders forward, add dishes with photos, mark dishes sold out | Data written by one instance is seen by all (EFS) |
-| **Behind the scenes** (`infra.php`) | Watch live load balancing, the fleet and CPU, EFS details, one-click CPU stress | ALB round-robin, health checks, Auto Scaling |
+| **Behind the scenes** (`infra.php`) | Watch live load balancing, the fleet and CPU, EFS details, one-click load test (full load or step load) | ALB round-robin, health checks, Auto Scaling |
 
 A bar at the bottom of every page shows **which instance served it**, colour-coded per instance.
 
@@ -189,17 +189,63 @@ After 2-3 minutes, open `http://YOUR-ALB-DNS-NAME/`. You can now stop or termina
 4. **Self-healing.** On one instance run `sudo systemctl stop httpd`. The target turns *unhealthy*, the ALB
    stops sending traffic to it, and the ASG replaces it. Or just terminate an instance and watch a new one
    appear on *Behind the scenes*.
-5. **Auto Scaling.** On *Behind the scenes*, click **Start CPU stress** (10 minutes). Every instance picks up
-   the switch from EFS within seconds and runs every vCPU at 100%. After about 3-5 minutes the CloudWatch
-   alarm fires and the ASG launches new instances, which appear in the fleet by themselves (and join the
-   stress until it ends). Click **Stop**: scale-in follows about 15 minutes later (target tracking scales
-   in slowly on purpose). Show the ASG *Activity* tab and the CloudWatch alarm during this.
+5. **Auto Scaling: full load (target tracking).** On *Behind the scenes*, choose **🔥 Full load** and start it
+   (10 minutes). Every instance picks up the switch from EFS within seconds and runs every vCPU at 100%. After
+   about 3-5 minutes the CloudWatch alarm fires and the ASG launches new instances, which appear in the fleet by
+   themselves and **join the load** until it ends, so the group grows to its maximum. Click **Stop the test**:
+   scale-in follows about 15 minutes later (target tracking scales in slowly on purpose). Show the ASG
+   *Activity* tab and the CloudWatch alarm during this.
    - With real traffic instead, run this from another machine (`sudo dnf install -y httpd-tools` gives you `ab`):
      ```bash
      ab -n 50000 -c 200 http://YOUR-ALB-DNS-NAME/index.php
      ```
-6. **Health check design.** Show `health.php`: it returns 200 only if EFS is writable. Ask students why
+6. **Step scaling: step load.** Set up the policy below, then choose **📈 Step load** on *Behind the scenes*.
+   The load climbs **20% → 40% → 60% → 80% → 100%**, one step every few minutes. Like real traffic, the load
+   is **shared**: "60%" means 60% of what the starting instances can handle, split over every instance online.
+   Each new instance takes its part, so CPU per instance drops after every scale-out. The card shows the
+   sum live, for example *1.2 instances' worth of work ÷ 3 instances = 40% CPU each*.
+7. **Health check design.** Show `health.php`: it returns 200 only if EFS is writable. Ask students why
    that is better than checking `/` alone.
+
+### Step scaling demo: console setup
+
+Do this on the ASG from step 8. It takes about 5 minutes.
+
+1. **Pause target tracking**, so only one policy acts: EC2 → Auto Scaling groups → your group → **Automatic
+   scaling** → select the target tracking policy → **Actions → Disable**.
+2. **Give it room to grow**: *Details* → Group details → **Edit** → Maximum capacity **6** → Update.
+3. **Alarm for high CPU**: CloudWatch → Alarms → **Create alarm** → *Select metric* → EC2 → **By Auto Scaling
+   Group** → your group's **CPUUtilization** → Select metric.
+   - Statistic **Average**, period **1 minute**
+   - Condition **Greater/Equal** than **45**
+   - *Additional configuration*: datapoints to alarm **1 out of 1**
+   - Next → remove the notification → Next → name `cloudbites-cpu-high` → Create alarm
+4. **Step policy to scale out**: back on *Automatic scaling* → **Create dynamic scaling policy** →
+   policy type **Step scaling** → name `step-out` → CloudWatch alarm `cloudbites-cpu-high` → Take the action **Add**:
+
+   | Add | when CPU is |
+   |---|---|
+   | 1 capacity unit | 45 to 65 |
+   | 2 capacity units | 65 to 85 |
+   | 3 capacity units | 85 and above (`+infinity`) |
+
+   Instances need **120** seconds to warm up → Create.
+5. **Scale in again (optional)**: a second alarm `cloudbites-cpu-low` (CPU **Lower/Equal** than **20**,
+   **3 out of 3** datapoints) and a step policy `step-in` that does **Remove 1 capacity unit** when CPU is 20 or below.
+
+Start **📈 Step load** with **4 min per step**. With the ASG at 2 instances, expect this:
+
+| Step | CPU on each instance | What the ASG does |
+|---|---|---|
+| 20% | 20% | nothing (below 45) |
+| 40% | 40% | nothing |
+| 60% | 60% | **+1** → 3 instances, CPU drops to 40% |
+| 80% | 160 ÷ 3 = 53% | **+1** → 4 instances, CPU drops to 40% |
+| 100% | 200 ÷ 4 = 50% | **+1** → 5 instances, CPU drops to 40% |
+
+To see a **bigger step**, start again and click **Next step now** twice quickly (40% → 80%) while the
+ASG still has 2 instances: CPU jumps to 80%, which falls in the 65-85 band, so the policy adds **2
+instances at once**. Afterwards, enable the target tracking policy again (or delete the step policies).
 
 Discussion points: why no sticky sessions are needed (the cart is in `localStorage`, there are no PHP sessions); how
 two instances write `orders.json` safely (NFS file locks, see `json_update()` in `inc/lib.php`); why
@@ -232,8 +278,9 @@ Orders, menu and photos are kept. Create a new AMI only if you change installed 
 | `BRAND_NAME` | Aviz Academy | Shown as "CloudBites by Aviz Academy" in the header, footer and page titles |
 | `BRAND_URL` | `''` | Your website: makes the Aviz Academy logo a link |
 | `CURRENCY`, `DELIVERY_FEE`, `FREE_DELIVERY_ABOVE` | ₹, 30, 499 | Pricing |
-| `ADMIN_PIN` | `''` (open) | Set e.g. `'4321'` to lock Kitchen, menu changes and the stress switch |
-| `MAX_STRESS_MINUTES` | 15 | Longest stress run allowed |
+| `ADMIN_PIN` | `''` (open) | Set e.g. `'4321'` to lock Kitchen, menu changes and the load test switch |
+| `MAX_STRESS_MINUTES` | 30 | Longest load test allowed (full load, or all steps of a step load) |
+| `STEP_LEVELS` | 20, 40, 60, 80, 100 | The steps of the step load test, in % of the starting instances |
 | `APP_TIMEZONE` | Asia/Kolkata | Timestamps |
 
 The default menu is in `inc/seed.php`. **Kitchen → Reset demo** clears orders and photos and restores it (do this between batches).
@@ -250,10 +297,11 @@ The default menu is in `inc/seed.php`. **Kitchen → Reset demo** clears orders 
 | *Behind the scenes* says "Local disk, NOT shared" | EFS isn't mounted on `/var/www/html`. Run `sudo mount -a`, then `df -h /var/www/html` |
 | Blank page / HTTP 500 | `sudo tail /var/log/php-fpm/www-error.log /var/log/httpd/error_log` |
 | "Cannot write … is EFS mounted and writable" | `sudo chown -R apache:apache /var/www/html` |
-| Stress shows no CPU change | On the instance: `pgrep -fa cloudburn`. Instances pick up the switch on their next request or ALB health check. |
+| Load test shows no CPU change | On the instance: `pgrep -fa cloudburn`. Instances pick up the switch on their next request or ALB health check. |
+| Step scaling never fires | The alarm must use the group's metric (*By Auto Scaling Group*), period 1 minute, and detailed monitoring must be on in the launch template. Check the alarm's graph in CloudWatch. |
 | Fleet shows old "Offline" instances | Normal after scale-in or termination. They disappear after an hour. |
 
-Note: on **t3** instances (Unlimited mode by default), long stress runs can add a few cents of CPU-credit charges.
+Note: on **t3** instances (Unlimited mode by default), long load tests can add a few cents of CPU-credit charges.
 
 ---
 

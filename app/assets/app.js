@@ -472,7 +472,7 @@
         var cpu = Number(n.cpu || 0);
         var cls = 'node' + (n.online ? '' : ' offline') + (n.id === sb.id ? ' current' : '');
         var badge = !n.online ? '<span class="badge offline">Offline · ' + ago(n.last_seen) + '</span>'
-          : n.burning ? '<span class="badge hot">🔥 Stressing</span>' : '<span class="badge online">● Online</span>';
+          : n.burning ? '<span class="badge hot">🔥 Load ' + (n.burn_pct || 100) + '%</span>' : '<span class="badge online">● Online</span>';
         return '<article class="' + cls + '" style="--hue:' + n.hue + '">' +
           '<div class="node-head"><span class="node-id">' + esc(n.id) + '</span>' + badge + '</div>' +
           '<dl class="kv"><div><dt>AZ</dt><dd>' + esc(n.az) + '</dd></div><div><dt>Private IP</dt><dd>' + esc(n.ip) + '</dd></div>' +
@@ -482,30 +482,6 @@
           '<div class="node-foot"><span>' + Number(n.hits).toLocaleString() + ' requests served</span><span>up ' + duration(n.last_seen - n.started) + '</span></div>' +
           '</article>';
       }).join('');
-    }
-
-    function renderStress(st, isAdmin, max) {
-      var key = st.active + '|' + isAdmin;
-      var body = $('#stress-body');
-      if (st.active) {
-        if (key !== lastStressKey) {
-          body.innerHTML = '<div class="stress-active">CPU stress is running on every instance<span class="countdown" id="countdown"></span></div>' +
-            (isAdmin ? '<button class="btn btn-ghost" id="stress-stop" type="button">Stop stress now</button>' : '') +
-            '<p class="hint">Started by ' + esc(st.changed_by || '?') + '. Instances launched by Auto Scaling join in too, until it ends. Watch CloudWatch / the ASG Activity tab.</p>';
-        }
-        $('#countdown').textContent = duration(st.until - nowSec()) + ' left';
-      } else if (key !== lastStressKey) {
-        var opts = [2, 5, 10, 15].filter(function (m) { return m <= max; })
-          .map(function (m) { return '<option value="' + m + '"' + (m === 5 ? ' selected' : '') + '>' + m + ' minutes</option>'; }).join('');
-        body.innerHTML =
-          '<p>Burn every vCPU on <b>all</b> instances. Average CPU climbs, the target-tracking policy fires and the ASG launches more instances.</p>' +
-          (isAdmin ? '<div class="stress-form"><select id="stress-min" aria-label="Duration">' + opts + '</select>' +
-            '<button class="btn btn-primary" id="stress-start" type="button">Start CPU stress</button></div>'
-            : '<p class="warn">Unlock the Kitchen page with the PIN to use this switch.</p>') +
-          '<p class="hint">Or generate real traffic from another machine (Apache Bench comes with <code>httpd-tools</code>):</p>' +
-          '<div class="cmd">ab -n 50000 -c 200 ' + esc(location.protocol + '//' + location.host) + '/index.php</div>';
-      }
-      lastStressKey = key;
     }
 
     function renderStorage(s) {
@@ -533,18 +509,127 @@
         '<div><dt>Host · protocol</dt><dd>' + esc(r.host) + ' · ' + esc(r.proto) + '</dd></div>';
     }
 
+    var stressTab = store.get('cb_stress_tab', 'full');
+    var lastMax = 30, lastLevels = [20, 40, 60, 80, 100];
+
+    function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+
+    function setStressTab(tab) {
+      stressTab = tab === 'step' ? 'step' : 'full';
+      store.set('cb_stress_tab', stressTab);
+      $$('#stress-body [data-tab]').forEach(function (b) {
+        var on = b.getAttribute('data-tab') === stressTab;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      $$('#stress-body [data-pane]').forEach(function (p) { p.hidden = p.getAttribute('data-pane') !== stressTab; });
+    }
+
+    function stressForm(isAdmin, max, levels) {
+      var fullOpts = [2, 5, 10, 15].filter(function (m) { return m <= max; }).map(function (m) {
+        return '<option value="' + m + '"' + (m === 5 ? ' selected' : '') + '>' + m + ' minutes</option>';
+      }).join('');
+      var stepOpts = [1, 2, 3, 4, 5, 6].filter(function (m) { return m * levels.length <= max; }).map(function (m) {
+        return '<option value="' + m + '"' + (m === 3 ? ' selected' : '') + '>' + m + ' min per step · ' + (m * levels.length) + ' min total</option>';
+      }).join('');
+      var ladder = levels.map(function (l) { return l + '%'; }).join(' → ');
+      return '<div class="seg" role="tablist" aria-label="Type of load test">' +
+          '<button class="seg-btn" type="button" role="tab" data-tab="full">🔥 Full load</button>' +
+          '<button class="seg-btn" type="button" role="tab" data-tab="step">📈 Step load</button></div>' +
+        '<div data-pane="full">' +
+          '<p>Every vCPU on <b>every</b> instance at 100%, new instances too. Average CPU stays high, so the ASG keeps adding instances up to its maximum. Best with a <b>target tracking</b> policy.</p>' +
+          (isAdmin ? '<div class="stress-form"><select id="stress-min" aria-label="Duration">' + fullOpts + '</select>' +
+            '<button class="btn btn-primary" id="stress-start" type="button">Start full load</button></div>' : '') +
+        '</div>' +
+        '<div data-pane="step" hidden>' +
+          '<p>The load climbs gradually: <b>' + esc(ladder) + '</b>. Like real traffic, it is <b>shared</b>: every new instance takes its part, so CPU per instance drops after each scale-out. Best with a <b>step scaling</b> policy.</p>' +
+          (isAdmin ? (stepOpts
+            ? '<div class="stress-form"><select id="step-min" aria-label="Minutes per step">' + stepOpts + '</select>' +
+              '<button class="btn btn-primary" id="step-start" type="button">Start step load</button></div>'
+            : '<p class="warn">Raise MAX_STRESS_MINUTES in config.php to allow a step test.</p>') : '') +
+        '</div>' +
+        (isAdmin ? '' : '<p class="warn">Unlock the Kitchen page with the PIN to use this switch.</p>') +
+        '<p class="hint">Or generate real traffic from another machine (Apache Bench comes with <code>httpd-tools</code>):</p>' +
+        '<div class="cmd">ab -n 50000 -c 200 ' + esc(location.protocol + '//' + location.host) + '/index.php</div>';
+    }
+
+    function stressRunning(st, isAdmin) {
+      var step = st.mode === 'step';
+      return '<div class="stress-active">' + (step ? '📈 Step load is running' : '🔥 Full load on every instance') +
+          '<span class="countdown" id="countdown"></span></div>' +
+        (step ? '<div id="stress-live"></div>' : '') +
+        (isAdmin ? '<div class="stress-form">' +
+          (step ? '<button class="btn btn-primary" id="stress-next" type="button">Next step now</button>' : '') +
+          '<button class="btn btn-ghost" id="stress-stop" type="button">Stop the test</button></div>' : '') +
+        '<p class="hint">Started by ' + esc(st.changed_by || '?') + '. ' + (step
+          ? 'Each step lasts ' + plural(st.step_minutes, 'minute') + '. <b>Next step now</b> skips ahead, like a sudden rush of customers.'
+          : 'Instances launched by Auto Scaling join in too, until it ends.') +
+        ' Watch CloudWatch and the ASG <i>Activity</i> tab.</p>';
+    }
+
+    function stepLive(st) {
+      var steps = st.levels.map(function (l, i) {
+        var cls = i < st.step ? 'done' : i === st.step ? 'current' : '';
+        return '<li class="' + cls + '"><b>' + l + '%</b>' +
+          '<small>' + (i === st.step ? duration(st.step_ends - nowSec()) : i < st.step ? 'done' : 'next') + '</small></li>';
+      }).join('');
+      var work = Math.round(st.level * st.base / 10) / 10; // in "instances fully busy"
+      return '<ol class="load-steps" aria-label="Load steps">' + steps + '</ol>' +
+        '<div class="load-math">' +
+          '<div><span>Work</span><b>' + work + '</b><small>instances\' worth (' + st.level + '% of ' + st.base + ')</small></div>' +
+          '<i aria-hidden="true">÷</i>' +
+          '<div><span>Shared by</span><b>' + st.online + '</b><small>' + (st.online === 1 ? 'instance' : 'instances') + ' online</small></div>' +
+          '<i aria-hidden="true">=</i>' +
+          '<div class="hot"><span>CPU each</span><b>' + st.per_instance + '%</b><small>' + (st.per_instance >= 100 ? 'overloaded!' : 'per instance') + '</small></div>' +
+        '</div>';
+    }
+
+    function renderStress(st, isAdmin, max, levels) {
+      lastMax = max || lastMax;
+      lastLevels = levels && levels.length ? levels : lastLevels;
+      var key = st.active + '|' + st.mode + '|' + isAdmin;
+      var body = $('#stress-body');
+      if (key !== lastStressKey) {
+        body.innerHTML = st.active ? stressRunning(st, isAdmin) : stressForm(isAdmin, lastMax, lastLevels);
+        if (!st.active) setStressTab(stressTab);
+        lastStressKey = key;
+      }
+      if (st.active) {
+        $('#countdown').textContent = duration(st.until - nowSec()) + ' left';
+        if (st.mode === 'step' && st.levels) $('#stress-live').innerHTML = stepLive(st);
+      }
+    }
+
     $('#stress-body').addEventListener('click', function (e) {
-      var start = e.target.closest('#stress-start');
-      var stop = e.target.closest('#stress-stop');
-      if (!start && !stop) return;
-      var minutes = start ? Number($('#stress-min').value) : 0;
-      if (start && !confirm('Run CPU stress on ALL instances for ' + minutes + ' minutes?')) return;
-      e.target.disabled = true;
-      api('stress', { body: { minutes: minutes } }).then(function (res) {
-        toast(minutes ? 'Stress switch ON, instances pick it up within seconds' : 'Stress stopped');
+      var tab = e.target.closest('[data-tab]');
+      if (tab) { setStressTab(tab.getAttribute('data-tab')); return; }
+      var btn = e.target.closest('#stress-start, #step-start, #stress-stop, #stress-next');
+      if (!btn) return;
+      var action = 'stress', body, msg;
+      if (btn.id === 'stress-start') {
+        var minutes = Number($('#stress-min').value);
+        if (!confirm('Run full CPU load on ALL instances for ' + minutes + ' minutes?')) return;
+        body = { mode: 'full', minutes: minutes };
+        msg = 'Full load ON: instances pick it up within seconds';
+      } else if (btn.id === 'step-start') {
+        var per = Number($('#step-min').value);
+        if (!confirm('Start the step load test (' + lastLevels.join('% → ') + '%), ' + per + ' minutes per step?')) return;
+        body = { mode: 'step', step_minutes: per };
+        msg = 'Step load started at ' + lastLevels[0] + '%';
+      } else if (btn.id === 'stress-next') {
+        action = 'stress_next';
+        body = {};
+        msg = 'Jumped to the next step';
+      } else {
+        body = { minutes: 0 };
+        msg = 'Load test stopped';
+      }
+      btn.disabled = true;
+      api(action, { body: body }).then(function (res) {
+        toast(msg);
         lastStressKey = '';
-        renderStress(res.stress, true, minutes || 15);
-      }).catch(function (err) { toast(err.message, 'error'); e.target.disabled = false; });
+        renderStress(res.stress, true, lastMax, lastLevels);
+      }).catch(function (err) { toast(err.message, 'error'); btn.disabled = false; });
     });
 
     function poll() {
@@ -553,7 +638,7 @@
         renderYou(res.me, sb);
         renderDots(sb);
         renderFleet(res.nodes, sb);
-        renderStress(res.stress, res.is_admin, res.max_stress);
+        renderStress(res.stress, res.is_admin, res.max_stress, res.step_levels);
         renderStorage(res.storage);
         renderRequest(res.request);
       }).catch(function (err) {

@@ -81,7 +81,14 @@ try {
         case 'stress':
             need_post($isPost);
             need_admin();
-            stress_set((int) ($body['minutes'] ?? 0));
+            // {"mode":"full","minutes":10} · {"mode":"step","step_minutes":3} · {"minutes":0} = stop
+            stress_set((string) ($body['mode'] ?? 'full'), (int) ($body['minutes'] ?? 0), (int) ($body['step_minutes'] ?? 3));
+            json_out(['ok' => true, 'stress' => stress_status()]);
+
+        case 'stress_next':
+            need_post($isPost);
+            need_admin();
+            stress_next();
             json_out(['ok' => true, 'stress' => stress_status()]);
 
         default:

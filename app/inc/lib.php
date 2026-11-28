@@ -5,7 +5,7 @@
  *  - JSON "database" files on the shared EFS mount (with file locking)
  *  - EC2 instance metadata (IMDSv2), so every page shows which server answered
  *  - a per-instance heartbeat, used by the "Behind the scenes" page
- *  - a cluster-wide CPU stress switch, used to trigger Auto Scaling
+ *  - a cluster-wide load test switch (full load or step load), used to trigger Auto Scaling
  *
  * No database, no framework, no extensions beyond a stock PHP install.
  */
@@ -312,7 +312,7 @@ function heartbeat($countHit = true, $force = false)
     $now  = time();
     try {
         json_update(local_file('state.json'), [], function (&$s) use ($countHit, $force, $now, $node) {
-            $s += ['hits' => 0, 'started' => $now, 'last_flush' => 0, 'cpu_prev' => null, 'cpu' => 0, 'burn_until' => 0];
+            $s += ['hits' => 0, 'started' => $now, 'last_flush' => 0, 'cpu_prev' => null, 'cpu' => 0, 'burn_until' => 0, 'burn_pct' => 0];
             if ($countHit) $s['hits']++;
             if (!$force && $now - $s['last_flush'] < HEARTBEAT_SECONDS) return;
             $s['last_flush'] = $now;
@@ -340,6 +340,7 @@ function heartbeat($countHit = true, $force = false)
                 'cpu'       => $s['cpu'],
                 'load'      => $load ? round($load[0], 2) : null,
                 'burning'   => $s['burn_until'] > $now,
+                'burn_pct'  => $s['burn_until'] > $now ? (int) $s['burn_pct'] : 0,
                 'version'   => APP_VERSION,
             ]);
         });
@@ -373,20 +374,32 @@ function cluster_nodes()
 }
 
 /* ======================================================================
- *  Cluster-wide CPU stress (to demo Auto Scaling)
+ *  Load tests (to demo Auto Scaling)
  *
  *  The switch is one file on EFS (data/stress.json). Every instance reads it
- *  on its heartbeat and starts/stops "busy loop" processes on all its vCPUs.
+ *  on its heartbeat and runs "busy loop" processes on all its vCPUs.
+ *
+ *  Full load: every instance at 100% CPU, new instances too. Average CPU
+ *    stays high, so the ASG scales out to its maximum (target tracking demo).
+ *  Step load: the load climbs through STEP_LEVELS, one level per step.
+ *    Like real traffic it is SHARED: total work = level x the instances
+ *    online at the start, split over the instances online now. Every new
+ *    instance takes its part, so CPU per instance drops (step scaling demo).
  * ==================================================================== */
 
-function burn_start($seconds)
+/** Run $pct % CPU on every vCPU for $seconds: busy for part of each second, idle for the rest. */
+function burn_start($seconds, $pct = 100)
 {
     burn_stop();
     if (!function_exists('exec')) return false;
     $seconds = max(1, (int) $seconds);
+    $pct = max(1, min(100, (int) $pct));
+    $loop = $pct >= 100
+        ? 'while :; do :; done'
+        : sprintf('while :; do timeout %.2f sh -c "while :; do :; done"; sleep %.2f; done', $pct / 100, (100 - $pct) / 100);
     for ($i = 0; $i < cpu_count(); $i++) {
         // 'cloudburn' is just a label ($0) so we can find these processes again.
-        exec("nohup timeout {$seconds} sh -c 'while :; do :; done' cloudburn > /dev/null 2>&1 &");
+        exec("nohup timeout {$seconds} sh -c '{$loop}' cloudburn > /dev/null 2>&1 &");
     }
     return true;
 }
@@ -403,43 +416,134 @@ function burn_stop()
     if ($pids && function_exists('exec')) exec('kill ' . implode(' ', $pids) . ' > /dev/null 2>&1');
 }
 
+/** How many instances checked in recently, this one included. */
+function online_count()
+{
+    $me  = node_file(node_info()['id']);
+    $now = time();
+    $n   = 1;
+    foreach (glob(DATA_DIR . '/nodes/*.json') ?: [] as $file) {
+        if ($file === $me) continue;
+        $d = json_read($file, []);
+        if ($now - (int) ($d['last_seen'] ?? 0) <= NODE_TIMEOUT) $n++;
+    }
+    return $n;
+}
+
+function step_levels()
+{
+    $levels = array_values(array_filter(array_map('intval', (array) STEP_LEVELS), function ($l) { return $l > 0; }));
+    return $levels ?: [20, 40, 60, 80, 100];
+}
+
+/** Which step (0, 1, 2 ...) a running step test is on. */
+function stress_step_index(array $st, $now)
+{
+    $len = max(1, (int) ($st['step_seconds'] ?? 60));
+    $last = count($st['levels'] ?? [1]) - 1;
+    return max(0, min($last, intdiv(max(0, $now - (int) ($st['started'] ?? $now)), $len)));
+}
+
+/** CPU % this instance should run right now (0 = no test). */
+function stress_target(array $st, $now)
+{
+    if ((int) ($st['until'] ?? 0) <= $now) return 0;
+    if (($st['mode'] ?? 'full') !== 'step') return 100;
+    $level = (int) ($st['levels'][stress_step_index($st, $now)] ?? 0);
+    return max(1, min(100, (int) round($level * max(1, (int) ($st['base'] ?? 1)) / online_count())));
+}
+
 function stress_sync(array &$s, $now)
 {
-    $until = (int) (json_read(data_file('stress.json'), [])['until'] ?? 0);
-    if ($until > $now && (int) $s['burn_until'] !== $until) {
-        burn_start($until - $now);
+    $st    = json_read(data_file('stress.json'), []);
+    $until = (int) ($st['until'] ?? 0);
+    $pct   = stress_target($st, $now);
+    if ($pct > 0 && ((int) $s['burn_until'] !== $until || (int) $s['burn_pct'] !== $pct)) {
+        burn_start($until - $now, $pct);
         $s['burn_until'] = $until;
-    } elseif ($until <= $now && $s['burn_until'] > $now) {
+        $s['burn_pct']   = $pct;
+    } elseif ($pct === 0 && $s['burn_until'] > $now) {
         burn_stop();
         $s['burn_until'] = 0;
+        $s['burn_pct']   = 0;
     }
 }
 
-function stress_set($minutes)
+/**
+ * Start a load test or stop it.
+ *   'full' + minutes      every instance at 100% for that long (0 minutes = stop)
+ *   'step' + stepMinutes  climb through STEP_LEVELS, stepMinutes per level
+ */
+function stress_set($mode, $minutes, $stepMinutes = 3)
 {
-    $node = node_info();
-    $minutes = max(0, min(MAX_STRESS_MINUTES, (int) $minutes));
-    json_write_atomic(data_file('stress.json'), [
-        'until'      => $minutes ? time() + $minutes * 60 : 0,
-        'minutes'    => $minutes,
-        'changed_at' => time(),
-        'changed_by' => $node['id'],
-    ]);
+    $now = time();
+    $doc = ['mode' => 'full', 'until' => 0, 'minutes' => 0, 'started' => $now, 'changed_at' => $now, 'changed_by' => node_info()['id']];
+    if ($mode === 'step') {
+        $levels = step_levels();
+        $stepMinutes = max(1, (int) $stepMinutes);
+        $minutes = $stepMinutes * count($levels);
+        if ($minutes > MAX_STRESS_MINUTES) {
+            throw new InvalidArgumentException("That test would run $minutes minutes. The longest allowed is " . MAX_STRESS_MINUTES . ' (MAX_STRESS_MINUTES in config.php).');
+        }
+        $doc = ['mode' => 'step', 'until' => $now + $minutes * 60, 'minutes' => $minutes, 'levels' => $levels,
+                'step_seconds' => $stepMinutes * 60, 'base' => online_count()] + $doc;
+    } elseif ($minutes > 0) {
+        $minutes = min(MAX_STRESS_MINUTES, (int) $minutes);
+        $doc['until'] = $now + $minutes * 60;
+        $doc['minutes'] = $minutes;
+    }
+    json_write_atomic(data_file('stress.json'), $doc);
     heartbeat(false, true); // apply on this instance right away
+}
+
+/** Step load: jump to the next level now (a sudden spike). The remaining steps keep their full length. */
+function stress_next()
+{
+    $st  = json_read(data_file('stress.json'), []);
+    $now = time();
+    if (($st['mode'] ?? '') !== 'step' || (int) ($st['until'] ?? 0) <= $now) {
+        throw new InvalidArgumentException('No step load test is running.');
+    }
+    $i = stress_step_index($st, $now);
+    if ($i >= count($st['levels']) - 1) throw new InvalidArgumentException('Already on the last step.');
+    $left = (int) $st['started'] + ($i + 1) * (int) $st['step_seconds'] - $now; // seconds left in this step
+    $st['started'] -= $left;
+    $st['until']   -= $left;
+    $st['changed_at'] = $now;
+    $st['changed_by'] = node_info()['id'];
+    json_write_atomic(data_file('stress.json'), $st);
+    heartbeat(false, true);
 }
 
 function stress_status()
 {
-    $s = json_read(data_file('stress.json'), []);
-    $until = (int) ($s['until'] ?? 0);
-    return [
-        'active'     => $until > time(),
+    $st    = json_read(data_file('stress.json'), []);
+    $now   = time();
+    $until = (int) ($st['until'] ?? 0);
+    $out = [
+        'active'     => $until > $now,
+        'mode'       => ($st['mode'] ?? 'full') === 'step' ? 'step' : 'full',
         'until'      => $until,
-        'remaining'  => max(0, $until - time()),
-        'minutes'    => (int) ($s['minutes'] ?? 0),
-        'changed_by' => $s['changed_by'] ?? null,
-        'changed_at' => $s['changed_at'] ?? null,
+        'remaining'  => max(0, $until - $now),
+        'minutes'    => (int) ($st['minutes'] ?? 0),
+        'changed_by' => $st['changed_by'] ?? null,
+        'changed_at' => $st['changed_at'] ?? null,
     ];
+    if ($out['mode'] === 'step' && !empty($st['levels'])) {
+        $i   = stress_step_index($st, $now);
+        $len = (int) $st['step_seconds'];
+        $out += [
+            'levels'       => $st['levels'],
+            'step'         => $i,
+            'level'        => (int) $st['levels'][$i],
+            'step_minutes' => intdiv($len, 60),
+            'step_ends'    => (int) $st['started'] + ($i + 1) * $len,
+            'base'         => (int) $st['base'],
+            'online'       => online_count(),
+            'per_instance' => stress_target($st, $now),
+        ];
+    }
+    return $out;
 }
 
 /* ======================================================================
@@ -786,7 +890,8 @@ function cluster_status()
             'proto'       => $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? (empty($_SERVER['HTTPS']) ? 'http' : 'https'),
             'host'        => $_SERVER['HTTP_HOST'] ?? '',
         ],
-        'is_admin'   => is_admin(),
-        'max_stress' => MAX_STRESS_MINUTES,
+        'is_admin'    => is_admin(),
+        'max_stress'  => MAX_STRESS_MINUTES,
+        'step_levels' => step_levels(),
     ];
 }
